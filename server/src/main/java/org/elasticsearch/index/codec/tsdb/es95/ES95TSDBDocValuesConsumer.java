@@ -15,6 +15,7 @@ import org.elasticsearch.index.codec.tsdb.DocOffsetsCodec;
 import org.elasticsearch.index.codec.tsdb.NumericBlockCodec;
 import org.elasticsearch.index.codec.tsdb.OrdinalBlockCodec;
 import org.elasticsearch.index.codec.tsdb.SortedFieldObserverFactory;
+import org.elasticsearch.index.codec.tsdb.SortedOrdinalCodec;
 import org.elasticsearch.index.codec.tsdb.TSDBDocValuesFormatConfig;
 
 import java.io.IOException;
@@ -22,7 +23,8 @@ import java.io.IOException;
 /**
  * Doc values consumer for the ES95 TSDB format. Delegates all shared wire-format logic
  * to {@link AbstractTSDBDocValuesConsumer} with ES95-specific pipeline-based numeric
- * encoding via {@link NumericBlockCodec} and the shared {@link OrdinalBlockCodec} for ordinals.
+ * encoding via {@link NumericBlockCodec}, the {@link SortedOrdinalCodec} for sorted ordinals and the
+ * shared {@link OrdinalBlockCodec} for multi-valued sorted-set ordinals.
  */
 final class ES95TSDBDocValuesConsumer extends AbstractTSDBDocValuesConsumer {
 
@@ -39,6 +41,7 @@ final class ES95TSDBDocValuesConsumer extends AbstractTSDBDocValuesConsumer {
         final DocOffsetsCodec.Encoder docOffsetsEncoder,
         final SortedFieldObserverFactory sortedFieldObserverFactory,
         final NumericBlockCodec numericCodec,
+        final SortedOrdinalCodec sortedCodec,
         final OrdinalBlockCodec ordinalCodec
     ) throws IOException {
         super(
@@ -54,6 +57,7 @@ final class ES95TSDBDocValuesConsumer extends AbstractTSDBDocValuesConsumer {
             docOffsetsEncoder,
             sortedFieldObserverFactory,
             numericCodec,
+            sortedCodec,
             ordinalCodec
         );
     }

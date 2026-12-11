@@ -15,6 +15,7 @@ import org.elasticsearch.index.codec.tsdb.DocOffsetsCodec;
 import org.elasticsearch.index.codec.tsdb.TSDBDocValuesFormatConfig;
 import org.elasticsearch.index.codec.tsdb.TSDBNumericBlockCodec;
 import org.elasticsearch.index.codec.tsdb.TSDBOrdinalBlockCodec;
+import org.elasticsearch.index.codec.tsdb.es95.ES95DefaultSortedCodec;
 
 import java.io.IOException;
 
@@ -45,6 +46,7 @@ final class ES819TSDBDocValuesProducer extends AbstractTSDBDocValuesProducer {
             formatConfig,
             docOffsetsDecoder,
             new TSDBNumericBlockCodec(),
+            new ES95DefaultSortedCodec(new TSDBOrdinalBlockCodec()),
             new TSDBOrdinalBlockCodec()
         );
     }

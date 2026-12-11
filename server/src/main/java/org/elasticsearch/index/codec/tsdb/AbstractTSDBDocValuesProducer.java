@@ -69,9 +69,9 @@ import java.util.Arrays;
  * Base class for TSDB doc values producers.
  *
  * <p>Owns the wire-format reading for numeric, binary, sorted, sorted-numeric, and sorted-set
- * doc values. Concrete subclasses construct this class with a {@link NumericBlockCodec} and an
- * {@link OrdinalBlockCodec}; those codecs supply the per-field readers and decoders the wire-format
- * code drives during segment open and value iteration.
+ * doc values. Concrete subclasses construct this class with a {@link NumericBlockCodec}, a
+ * {@link SortedOrdinalCodec} and an {@link OrdinalBlockCodec}; those codecs supply the per-field
+ * readers and decoders that the wire-format code drives during segment open and value iteration.
  */
 public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer implements DocValuesDiskUsage {
 
@@ -91,8 +91,14 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
     private final TSDBDocValuesFormatConfig formatConfig;
     private final DocOffsetsCodec.Decoder docOffsetsDecoder;
     private final NumericBlockCodec numericCodec;
+    private final SortedOrdinalCodec sortedCodec;
+    /**
+     * The block codec of the ordinals that {@link #sortedCodec} does not own yet: the multi-valued
+     * {@code SORTED_SET} stream, and the prefetch of sorted ordinals.
+     */
     private final OrdinalBlockCodec ordinalCodec;
     private NumericReadContext readContext;
+    private final OrdinalReadContext ordinalReadContext;
 
     @SuppressWarnings("this-escape")
     protected AbstractTSDBDocValuesProducer(
@@ -106,10 +112,12 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
         final TSDBDocValuesFormatConfig formatConfig,
         final DocOffsetsCodec.Decoder docOffsetsDecoder,
         final NumericBlockCodec numericCodec,
+        final SortedOrdinalCodec sortedCodec,
         final OrdinalBlockCodec ordinalCodec
     ) throws IOException {
         this.docOffsetsDecoder = docOffsetsDecoder;
         this.numericCodec = numericCodec;
+        this.sortedCodec = sortedCodec;
         this.ordinalCodec = ordinalCodec;
         this.numerics = new IntObjectHashMap<>();
         this.binaries = new IntObjectHashMap<>();
@@ -159,6 +167,7 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
 
         String dataName = IndexFileNames.segmentFileName(state.segmentInfo.name, state.segmentSuffix, dataExtension);
         this.data = state.directory.openInput(dataName, state.context);
+        this.ordinalReadContext = new OrdinalReadContext(data, maxDoc, new BlockOrdinals());
         boolean success = false;
         try {
             final int version2 = CodecUtil.checkIndexHeader(
@@ -217,6 +226,7 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
     protected AbstractTSDBDocValuesProducer(final AbstractTSDBDocValuesProducer original) {
         this.docOffsetsDecoder = original.docOffsetsDecoder;
         this.numericCodec = original.numericCodec;
+        this.sortedCodec = original.sortedCodec;
         this.ordinalCodec = original.ordinalCodec;
         this.readContext = original.readContext;
         this.numerics = original.numerics;
@@ -228,6 +238,7 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
         this.data = original.data.clone();
         this.skip = original.skip == null ? null : original.skip.clone();
         this.maxDoc = original.maxDoc;
+        this.ordinalReadContext = new OrdinalReadContext(data, maxDoc, new BlockOrdinals());
         this.version = original.version;
         this.primarySortFieldNumber = original.primarySortFieldNumber;
         this.merging = true;
@@ -1407,12 +1418,7 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
             return DocValues.emptySorted();
         }
 
-        final NumericDocValues ords = getNumeric(
-            entry.ordsEntry,
-            entry.termsDictEntry.termsDictSize,
-            null,
-            ordinalDecoder(entry.ordsEntry)
-        );
+        final NumericDocValues ords = entry.ordinalsReader.ordinals(ordinalReadContext, entry.termsDictEntry.termsDictSize);
         return new BaseSortedDocValues(entry) {
 
             @Override
@@ -2605,10 +2611,11 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
         entry.termsDictEntry = new TermsDictEntry();
         if (version >= TSDBDocValuesFormatConfig.VERSION_PREFIX_PARTITIONS) {
             readTermDict(meta, entry.termsDictEntry, termsDictBlockLz4Shift);
-            readOrdinalField(meta, entry.ordsEntry, numericBlockShift);
+            entry.ordinalsReader = sortedCodec.readOrdinalMeta(readContext, meta, entry.ordsEntry, numericBlockShift);
             if (primarySorted && meta.readByte() == 1) {
                 PrefixPartitionedEntry partitioned = new PrefixPartitionedEntry();
                 partitioned.ordsEntry = entry.ordsEntry;
+                partitioned.ordinalsReader = entry.ordinalsReader;
                 partitioned.termsDictEntry = entry.termsDictEntry;
                 partitioned.partitionNumBits = meta.readByte();
                 partitioned.partitionStartPointer = meta.readLong();
@@ -2616,7 +2623,7 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
                 return partitioned;
             }
         } else {
-            readOrdinalField(meta, entry.ordsEntry, numericBlockShift);
+            entry.ordinalsReader = sortedCodec.readOrdinalMeta(readContext, meta, entry.ordsEntry, numericBlockShift);
             readTermDict(meta, entry.termsDictEntry, termsDictBlockLz4Shift);
         }
         return entry;
@@ -2767,6 +2774,7 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
         }
         final TermsDictEntry terms = entry.termsDictEntry;
         // A column of a single term stores no ordinal.
+        // TODO: this assumes the sorted codec wrote the blocked layout; let the sorted codec supply the prefetch.
         final NumericPrefetch ords = entry.ordsEntry.indexMeta == null
             ? null
             : new NumericPrefetch(entry.ordsEntry, terms.termsDictSize, ordinalDecoder(entry.ordsEntry));
@@ -2926,8 +2934,9 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
     }
 
     /**
-     * The per-block decoder of an ordinal field. The caller creates it once and passes it down to every reader of the
-     * doc values it opens, so their iterator, random-access view and prefetch share it.
+     * The per-block decoder of an ordinal field in the blocked layout of {@link #ordinalCodec}. The caller creates it once
+     * and passes it down to every reader of the doc values it opens, so their iterator, random-access view and prefetch
+     * share it.
      */
     private OrdinalFieldReader.Decoder ordinalDecoder(NumericEntry entry) {
         return ordinalCodec.createReader(readContext).decoder(entry.blockSize);
@@ -2985,6 +2994,19 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
             } else {
                 return searchRange(targetDoc);
             }
+        }
+    }
+
+    /**
+     * The {@link BlockOrdinalsFactory} of this producer instance. It builds blocked-layout ordinals with this
+     * instance's data input and merge mode, so a merge instance never reads through the original producer;
+     * {@code decoder} is the per-block decoder the ordinal reader supplies for the field's block size.
+     */
+    private final class BlockOrdinals implements BlockOrdinalsFactory {
+
+        @Override
+        public NumericDocValues sorted(NumericEntry entry, long maxOrd, OrdinalFieldReader.Decoder decoder) throws IOException {
+            return getNumeric(entry, maxOrd, null, decoder);
         }
     }
 
@@ -3621,6 +3643,8 @@ public abstract class AbstractTSDBDocValuesProducer extends DocValuesProducer im
     static class SortedEntry {
         long metadataLength;
         NumericEntry ordsEntry;
+        // bound to ordsEntry by the sorted codec at segment-open time; opens the per-doc ordinals
+        SortedOrdinalReader ordinalsReader;
         TermsDictEntry termsDictEntry;
     }
 

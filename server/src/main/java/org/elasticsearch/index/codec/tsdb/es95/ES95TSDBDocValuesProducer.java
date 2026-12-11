@@ -14,6 +14,7 @@ import org.elasticsearch.index.codec.tsdb.AbstractTSDBDocValuesProducer;
 import org.elasticsearch.index.codec.tsdb.DocOffsetsCodec;
 import org.elasticsearch.index.codec.tsdb.NumericBlockCodec;
 import org.elasticsearch.index.codec.tsdb.OrdinalBlockCodec;
+import org.elasticsearch.index.codec.tsdb.SortedOrdinalCodec;
 import org.elasticsearch.index.codec.tsdb.TSDBDocValuesFormatConfig;
 
 import java.io.IOException;
@@ -21,7 +22,8 @@ import java.io.IOException;
 /**
  * Doc values producer for the ES95 TSDB format. Delegates all shared wire-format reading logic to
  * {@link AbstractTSDBDocValuesProducer} with ES95-specific pipeline-based numeric decoding via
- * {@link NumericBlockCodec} and the shared {@link OrdinalBlockCodec} for ordinals.
+ * {@link NumericBlockCodec}, the {@link SortedOrdinalCodec} for sorted ordinals and the shared
+ * {@link OrdinalBlockCodec} for multi-valued sorted-set ordinals.
  */
 final class ES95TSDBDocValuesProducer extends AbstractTSDBDocValuesProducer {
 
@@ -36,6 +38,7 @@ final class ES95TSDBDocValuesProducer extends AbstractTSDBDocValuesProducer {
         final TSDBDocValuesFormatConfig formatConfig,
         final DocOffsetsCodec.Decoder docOffsetsDecoder,
         final NumericBlockCodec numericCodec,
+        final SortedOrdinalCodec sortedCodec,
         final OrdinalBlockCodec ordinalCodec
     ) throws IOException {
         super(
@@ -49,6 +52,7 @@ final class ES95TSDBDocValuesProducer extends AbstractTSDBDocValuesProducer {
             formatConfig,
             docOffsetsDecoder,
             numericCodec,
+            sortedCodec,
             ordinalCodec
         );
     }

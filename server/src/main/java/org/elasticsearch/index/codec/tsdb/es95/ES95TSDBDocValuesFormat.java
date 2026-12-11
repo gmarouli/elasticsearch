@@ -23,6 +23,7 @@ import org.elasticsearch.index.codec.tsdb.OrdinalBlockCodec;
 import org.elasticsearch.index.codec.tsdb.PrefixedPartitionsWriter;
 import org.elasticsearch.index.codec.tsdb.SortedFieldObserver;
 import org.elasticsearch.index.codec.tsdb.SortedFieldObserverFactory;
+import org.elasticsearch.index.codec.tsdb.SortedOrdinalCodec;
 import org.elasticsearch.index.codec.tsdb.TSDBDocValuesFormatConfig;
 import org.elasticsearch.index.codec.tsdb.TSDBDocValuesFormatConfig.TermsDictConfig;
 import org.elasticsearch.index.codec.tsdb.pipeline.FieldContextResolver;
@@ -34,7 +35,8 @@ import java.io.IOException;
 
 /**
  * ES95 TSDB doc values format. Uses pipeline-based encoding for numeric fields via
- * {@link ES95NumericCodec} and ordinal encoding via {@link ES95OrdinalCodec}.
+ * {@link ES95NumericCodec} and ordinal encoding via {@link ES95OrdinalCodec}, which
+ * {@link ES95DefaultSortedCodec} wraps for the sorted ordinal stream.
  * Non-numeric field types are handled identically to ES819 by the shared abstract
  * base classes. Each numeric field writes a self-describing
  * {@link org.elasticsearch.index.codec.tsdb.pipeline.FieldDescriptor} so decoders
@@ -74,6 +76,8 @@ public class ES95TSDBDocValuesFormat extends DocValuesFormat {
 
     static final PipelineConfigResolver PIPELINE_CONFIG_RESOLVER = StaticPipelineConfigResolver.INSTANCE;
     static final OrdinalBlockCodec ORDINAL_CODEC = new ES95OrdinalCodec();
+    /** The sorted ordinal codec of this format: the blocked layout of {@link #ORDINAL_CODEC}, shared by every segment. */
+    static final SortedOrdinalCodec SORTED_CODEC = new ES95DefaultSortedCodec(ORDINAL_CODEC);
 
     static final TermsDictConfig TERMS_DICT_CONFIG = new TermsDictConfig(
         TERMS_DICT_BLOCK_LZ4_MASK,
@@ -86,6 +90,7 @@ public class ES95TSDBDocValuesFormat extends DocValuesFormat {
     final TSDBDocValuesFormatConfig formatConfig;
     final NumericCodecFactory numericCodecFactory;
     final FallbackDecoderFactory fallbackDecoderFactory;
+    final SortedOrdinalCodec sortedCodec;
     @Nullable
     final FieldContextResolver fieldContextResolver;
 
@@ -125,6 +130,38 @@ public class ES95TSDBDocValuesFormat extends DocValuesFormat {
         final FallbackDecoderFactory fallbackDecoderFactory,
         @Nullable final FieldContextResolver fieldContextResolver
     ) {
+        this(
+            skipIndexIntervalSize,
+            minDocsPerOrdinalForRangeEncoding,
+            enableOptimizedMerge,
+            binaryDVCompressionMode,
+            enablePerBlockCompression,
+            numericBlockShift,
+            writePrefixPartitions,
+            blockBytesThreshold,
+            blockCountThreshold,
+            numericCodecFactory,
+            fallbackDecoderFactory,
+            fieldContextResolver,
+            SORTED_CODEC
+        );
+    }
+
+    ES95TSDBDocValuesFormat(
+        int skipIndexIntervalSize,
+        int minDocsPerOrdinalForRangeEncoding,
+        boolean enableOptimizedMerge,
+        final BinaryDVCompressionMode binaryDVCompressionMode,
+        boolean enablePerBlockCompression,
+        int numericBlockShift,
+        boolean writePrefixPartitions,
+        int blockBytesThreshold,
+        int blockCountThreshold,
+        final NumericCodecFactory numericCodecFactory,
+        final FallbackDecoderFactory fallbackDecoderFactory,
+        @Nullable final FieldContextResolver fieldContextResolver,
+        final SortedOrdinalCodec sortedCodec
+    ) {
         super(CODEC_NAME);
         assert numericBlockShift >= NUMERIC_BLOCK_SHIFT : numericBlockShift;
         if (skipIndexIntervalSize < 2) {
@@ -133,6 +170,7 @@ public class ES95TSDBDocValuesFormat extends DocValuesFormat {
         this.enableOptimizedMerge = enableOptimizedMerge;
         this.numericCodecFactory = numericCodecFactory;
         this.fallbackDecoderFactory = fallbackDecoderFactory;
+        this.sortedCodec = sortedCodec;
         this.fieldContextResolver = fieldContextResolver;
         this.formatConfig = new TSDBDocValuesFormatConfig(
             TSDBDocValuesFormatConfig.VERSION_CURRENT,
@@ -179,6 +217,7 @@ public class ES95TSDBDocValuesFormat extends DocValuesFormat {
                     : SortedFieldObserver.NOOP
                 : SortedFieldObserverFactory.NOOP,
             numericBlockCodec,
+            sortedCodec,
             ORDINAL_CODEC
         );
     }
@@ -202,6 +241,7 @@ public class ES95TSDBDocValuesFormat extends DocValuesFormat {
             formatConfig,
             DocOffsetsCodec.BITPACKING.getDecoder(),
             numericBlockCodec,
+            sortedCodec,
             ORDINAL_CODEC
         );
     }
